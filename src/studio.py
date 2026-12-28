@@ -78,7 +78,7 @@ def automatic(title,script,voice,theme,photos,folder,mode,style,hero=0,sets=Fals
  for file in folder.glob('scene-*.npy'):file.unlink()
  return make(title,'\n'.join(lines),voice,theme,photos,folder,True,rig)
 
-def make(title,script,voice,theme,photos,folder,illustrated=False,rig=None):
+def make(title,script,voice,theme,photos,folder,illustrated=False,rig=None,speech=None,tamil=False):
  def tick(n,msg):progress(18+int(n*.81) if rig and not photos else 70+int(n*.29) if illustrated else n,msg)
  import numpy as np,onnxruntime as ort,soundfile as sf
  from kokoro_onnx import Kokoro
@@ -86,8 +86,13 @@ def make(title,script,voice,theme,photos,folder,illustrated=False,rig=None):
  from functools import lru_cache
  tick(2,'Loading the offline voice...')
  opt=ort.SessionOptions();opt.intra_op_num_threads=3;opt.inter_op_num_threads=1
- session=ort.InferenceSession(str(base/'kokoro-v1.0.int8.onnx'),sess_options=opt,providers=['CPUExecutionProvider'])
- k=Kokoro.from_session(session,str(base/'voices-v1.0.bin'))
+ if tamil:
+  from piper_tts import PiperVoice,SynthesisConfig
+  piper=PiperVoice.load(base/'tamil'/'ValluvarNeural.onnx')
+  k=None
+ else:
+  session=ort.InferenceSession(str(base/'kokoro-v1.0.int8.onnx'),sess_options=opt,providers=['CPUExecutionProvider'])
+  k=Kokoro.from_session(session,str(base/'voices-v1.0.bin'))
  lines=[]
  for line in (script.splitlines() if illustrated else re.split(r'\n+|(?<=[.!?])\s+',script)):
   words=line.split()
@@ -99,10 +104,18 @@ def make(title,script,voice,theme,photos,folder,illustrated=False,rig=None):
  (folder/'Script.txt').write_text(script,encoding='utf8')
  segments=[];fps=24
  with sf.SoundFile(str(folder/'Voice.wav'),'w',24000,1) as wav:
-  for i,line in enumerate(lines):
+  for i,line in enumerate(speech if speech is not None else lines):
    tick(5+int(40*i/len(lines)),f'Recording sentence {i+1} of {len(lines)}')
-   data,rate=k.create(line,voice=voice,speed=1.06,lang='en-us')
-   if rate!=24000 or len(data)<200:raise ValueError('Check the wording of sentence '+str(i+1))
+   spoken=(speech[i] if speech is not None and i<len(speech) else line)
+   if tamil:
+    chunks=list(piper.synthesize(spoken,syn_config=SynthesisConfig(length_scale=1.0)))
+    if not chunks:raise ValueError('Tamil voice failed on line '+str(i+1))
+    audio=chunks[0].audio_float_array if len(chunks)==1 else np.concatenate([x.audio_float_array for x in chunks])
+    rate=chunks[0].sample_rate
+    if rate!=24000:audio=np.interp(np.arange(0,len(audio),rate/24000),np.arange(len(audio)),audio).astype('float32')
+    data=audio
+   else:data,rate=k.create(spoken,voice=voice,speed=1.06,lang='en-us')
+   if len(data)<200:raise ValueError('Check the wording of sentence '+str(i+1))
    start=wav.tell()/rate;wav.write(data);wav.write(np.zeros(4800));end=wav.tell()/rate
    words=line.split();count=math.ceil(len(words)/5)
    cuts=[round(j*len(words)/count) for j in range(count+1)]
@@ -110,7 +123,7 @@ def make(title,script,voice,theme,photos,folder,illustrated=False,rig=None):
    for j in range(count):
     a,b=[start+(end-start)*w/weights[-1] for w in weights[j:j+2]]
     segments.append((a,b,' '.join(words[cuts[j]:cuts[j+1]]),i,start,end))
- del k,session
+ if k:del k,session
  if end>180:raise ValueError('This narration exceeds three minutes. Shorten your script and try again.')
  def stamp(t):
   m=round(t*1000);return f'00:{m//60000:02}:{m//1000%60:02},{m%1000:03}'
@@ -119,7 +132,14 @@ def make(title,script,voice,theme,photos,folder,illustrated=False,rig=None):
  def font(size):return ImageFont.truetype('C:/Windows/Fonts/arialbd.ttf',size)
  def center(y,s,size,color):
   while size>10 and d.textlength(s,font=font(size))>570:size-=1
-  d.text((340,y),s,font=font(size),anchor='mm',fill=color,stroke_width=2,stroke_fill='#09152b')
+  if tamil:
+   from local_lang import textmask
+   mask=textmask(s.upper(),size)
+   if mask.width>570:mask=mask.resize((570,max(1,round(mask.height*570/mask.width))),Image.Resampling.LANCZOS)
+   x=340-mask.width//2;y0=y-mask.height//2
+   d.text((340,y),s,font=font(size),anchor='mm',fill='#051127',stroke_width=2,stroke_fill='#051127')
+   f.paste(color,(x,y0,x+mask.width,y0+mask.height),mask)
+  else:d.text((340,y),s,font=font(size),anchor='mm',fill=color,stroke_width=2,stroke_fill='#09152b')
  colors={'Orbit':('#060e29','#324887','#72f5dc'),'Sunset':('#381947','#f78c65','#ffde76'),'Ocean':('#042536','#008fa3','#7fffea')}
  top,mid,accent=colors[theme]
  bg=Image.new('RGB',(720,1280));g=ImageDraw.Draw(bg)
@@ -150,7 +170,7 @@ def make(title,script,voice,theme,photos,folder,illustrated=False,rig=None):
    while idx+1<len(segments) and t>=segments[idx][1]:idx+=1
    a,b,s,i,start,stop=segments[idx];p=(t-start)/(stop-start)
    if stage:
-    mouth=min(1,float(energy[n*1000:(n+1)*1000].mean())*12)
+    sample=energy[n*1000:(n+1)*1000];mouth=min(1,float(sample.mean())*12) if len(sample) else 0
     frame=stage.frame(t,i,p,stop-start,mouth)
     f=Image.new('RGB',(720,1280),top);frame.paste(top,(0,0,720,900),fademask)
     f.paste(frame);d=ImageDraw.Draw(f)
@@ -219,6 +239,43 @@ from tkinter import ttk,filedialog,messagebox
 root=tk.Tk();root.title('Shorts Studio   /   Offline');root.geometry('770x'+str(min(775,max(600,root.winfo_screenheight()-110))));root.minsize(680,585)
 bg='#0c1526';fg='#f4f7fc';mint='#70f1d5';panel='#192940'
 root.configure(bg=bg);root.option_add('*Font','{Segoe UI} 10')
+def daily_batch(check):
+ import local_lang
+ global progress
+ original_progress=progress
+ picks=random.sample([
+  'A clever fox borrows a moonlight lantern to guide a lost turtle home.',
+  'A shy monkey enters a Chennai dance contest to win a mango for a friend.',
+  'A little robot mistakes a lighthouse for the moon and helps a ship find shore.',
+  'A brave street dog returns a dropped lunch bag to a child in a rainy Chennai market.',
+  'A curious cat follows a glowing seed through a sleepy village to find its owner.',
+  'A tiny elephant helps a lost kite find its way back to the festival.',
+  'A quick-witted crow solves a water mystery in a sunny neighborhood.',
+  'A rabbit catches the last bus by helping a sleepy conductor.'
+ ],2)
+ day=out/time.strftime('%Y-%m-%d')
+ run=day/('Run '+time.strftime('%H-%M-%S'))
+ run.mkdir(parents=True,exist_ok=True)
+ first=None
+ for index,idea in enumerate(picks,1):
+  if cancel.is_set():raise InterruptedError
+  block=run/f'Video {index:02d}';en=block/'English';ta=block/'Tamil'
+  title='Daily story '+str(index)
+  check((index-1)*50+2,'Writing story '+str(index)+' of 2')
+  progress=lambda n,msg,offset=(index-1)*50: check(min(99,offset+max(1,int(n*.48))),msg)
+  english=automatic(title,idea,'am_michael','Orbit',[],en,0,0,0,False)
+  script=(en/'Story.txt').read_text(encoding='utf8').splitlines()
+  tamil=local_lang.translate(script,True)
+  actor=__import__('motion').cast(idea+' '+' '.join(script),0)
+  rig=(actor,idea)
+  ta.mkdir(parents=True,exist_ok=True)
+  local_lang.translate([title],True)
+  make('இன்றைய கதை', '\n'.join(script),'am_michael','Orbit',sorted(en.glob('scene-*.png')),ta,True,rig,tamil,True)
+  if first is None:first=english
+  check(index*50,'Finished story '+str(index)+' of 2')
+ progress=original_progress
+ (run/'UPLOAD.txt').write_text('Upload the English MP4 and Tamil MP4 from each Video folder to YouTube and Instagram.\nReview the generated story, translation, captions and video before posting.',encoding='utf8')
+ return first,run
 def row():
  f=tk.Frame(root,bg=bg);f.pack(fill='x',padx=22,pady=3);return f
 def label(f,s,size=10,c=fg):
@@ -318,13 +375,26 @@ def poll():
   code,msg=events.get()
   if isinstance(code,int):bar['value']=code;status.config(text=msg);continue
   busy=False;start.config(state='normal');stop.config(state='disabled')
-  if code=='done':
+  batchButton.config(state='normal')
+  if code=='batch':
+   lastfile,folder=msg;play.config(state='normal');status.config(text='Done   /   2 English and 2 Tamil videos saved today');bar['value']=100
+   os.startfile(folder)
+  elif code=='done':
    lastfile=msg;play.config(state='normal');status.config(text='Ready   /   '+('Both languages in Open folder' if msg.parent.name=='Tamil' and (msg.parent.parent/'English'/'Short.mp4').exists() else str(msg.parent.name)[:53]));bar['value']=100
   else:
    bar['value']=0;status.config(text='Cancelled' if code=='stop' else 'Export failed')
    if code=='error':messagebox.showerror('Shorts Studio',msg)
  root.after(160,poll)
-f=row();start=button(f,'Generate video',run,True);stop=button(f,'Cancel',cancel.set);play=button(f,'Play MP4',lambda:os.startfile(lastfile));button(f,'Open folder',lambda:os.startfile((lastfile.parent.parent if lastfile.parent.name in ('English','Tamil') else lastfile.parent) if lastfile else out))
+def batch():
+ global busy
+ cancel.clear();busy=True;start.config(state='disabled');batchButton.config(state='disabled');stop.config(state='normal');play.config(state='disabled');status.config(text='Starting today’s two stories...');bar['value']=0
+ def worker():
+  try:events.put(('batch',daily_batch(progress)))
+  except InterruptedError:events.put(('stop','Cancelled'))
+  except Exception as e:
+   (base/'last-error.txt').write_text(traceback.format_exc(),encoding='utf8');events.put(('error',str(e)))
+ threading.Thread(target=worker,daemon=True).start()
+f=row();batchButton=button(f,"Create today's 2 videos",batch,True);start=button(f,'Create one video',run);stop=button(f,'Cancel',cancel.set);play=button(f,'Play MP4',lambda:os.startfile(lastfile));button(f,'Open folder',lambda:os.startfile((lastfile.parent.parent if lastfile.parent.name in ('English','Tamil') else lastfile.parent) if lastfile else out))
 stop.config(state='disabled');play.config(state='disabled')
 root.protocol('WM_DELETE_WINDOW',lambda:cancel.set() if busy else root.destroy())
 fill(False);poll()
