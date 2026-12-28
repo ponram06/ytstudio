@@ -271,6 +271,12 @@ def daily_batch(check):
   ta.mkdir(parents=True,exist_ok=True)
   local_lang.translate([title],True)
   make('இன்றைய கதை', '\n'.join(script),'am_michael','Orbit',sorted(en.glob('scene-*.png')),ta,True,rig,tamil,True)
+  # Keep upload/review files and remove only regenerable render intermediates.
+  for folder in (en,ta):
+   for name in ('Voice.wav','input.json','draft.txt','progress.log','Animation.txt'):
+    artifact=folder/name
+    if artifact.is_file():artifact.unlink()
+   for image in folder.glob('scene-*.png'):image.unlink()
   if first is None:first=english
   check(index*50,'Finished story '+str(index)+' of 2')
  progress=original_progress
